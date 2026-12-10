@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	v1beta1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
 )
 
@@ -51,6 +52,36 @@ func TestBuildClusterMetricEmpty(t *testing.T) {
 	}
 
 	assert.EqualValues(t, cm, expected)
+}
+
+func TestBuildClusterMetricKeepsPodsWithOverlappingNames(t *testing.T) {
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}}
+	pods := &corev1.PodList{}
+	metrics := &v1beta1.PodMetricsList{}
+	for _, tc := range []struct{ namespace, name, cpu string }{
+		{"team-a", "worker", "10m"},
+		{"team", "a-worker", "30m"},
+	} {
+		meta := metav1.ObjectMeta{Namespace: tc.namespace, Name: tc.name}
+		pods.Items = append(pods.Items, corev1.Pod{
+			ObjectMeta: meta,
+			Spec:       corev1.PodSpec{NodeName: node.Name, Containers: []corev1.Container{{Name: "app"}}},
+		})
+		metrics.Items = append(metrics.Items, v1beta1.PodMetrics{
+			ObjectMeta: meta,
+			Containers: []v1beta1.ContainerMetrics{{
+				Name: "app", Usage: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(tc.cpu)},
+			}},
+		})
+	}
+
+	cluster := buildClusterMetric(pods, metrics, &corev1.NodeList{Items: []corev1.Node{node}}, nil)
+	got := map[string]int64{}
+	for _, pod := range cluster.nodeMetrics[node.Name].podMetrics {
+		got[pod.namespace+"/"+pod.name] = pod.cpu.utilization.MilliValue()
+	}
+	assert.Equal(t, map[string]int64{"team-a/worker": 10, "team/a-worker": 30}, got)
+	assert.EqualValues(t, 40, cluster.cpu.utilization.MilliValue())
 }
 
 func TestBuildClusterMetricFull(t *testing.T) {
@@ -176,16 +207,16 @@ func TestBuildClusterMetricFull(t *testing.T) {
 
 	assert.Len(t, cm.nodeMetrics["example-node-1"].podMetrics, 1)
 
-	pm := cm.nodeMetrics["example-node-1"].podMetrics
+	pm := cm.nodeMetrics["example-node-1"].podMetrics[types.NamespacedName{Namespace: "default", Name: "example-pod"}]
 	// Change to pod specific util numbers
 	cpuExpected.utilization = resource.MustParse("23m")
 	memoryExpected.utilization = resource.MustParse("299Mi")
 
-	assert.NotNil(t, pm["default-example-pod"])
-	assert.NotNil(t, pm["default-example-pod"].cpu)
-	ensureEqualResourceMetric(t, pm["default-example-pod"].cpu, cpuExpected)
-	assert.NotNil(t, pm["default-example-pod"].memory)
-	ensureEqualResourceMetric(t, pm["default-example-pod"].memory, memoryExpected)
+	assert.NotNil(t, pm)
+	assert.NotNil(t, pm.cpu)
+	ensureEqualResourceMetric(t, pm.cpu, cpuExpected)
+	assert.NotNil(t, pm.memory)
+	ensureEqualResourceMetric(t, pm.memory, memoryExpected)
 
 	node1LabelsExpected := map[string]string{
 		"example.io/os": "example-os-1",
