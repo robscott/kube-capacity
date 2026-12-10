@@ -20,6 +20,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 	resourcehelper "k8s.io/kubectl/pkg/util/resource"
 	v1beta1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
 )
@@ -65,7 +66,7 @@ type nodeMetric struct {
 	labels     map[string]string
 	cpu        *resourceMetric
 	memory     *resourceMetric
-	podMetrics map[string]*podMetric
+	podMetrics map[types.NamespacedName]*podMetric
 	podCount   *podCount
 }
 
@@ -119,7 +120,7 @@ func buildClusterMetric(podList *corev1.PodList, pmList *v1beta1.PodMetricsList,
 				resourceType: "memory",
 				allocatable:  node.Status.Allocatable["memory"],
 			},
-			podMetrics: map[string]*podMetric{},
+			podMetrics: map[types.NamespacedName]*podMetric{},
 			podCount: &podCount{
 				current:     tmpPodCount,
 				allocatable: node.Status.Allocatable.Pods().Value(),
@@ -144,16 +145,18 @@ func buildClusterMetric(podList *corev1.PodList, pmList *v1beta1.PodMetricsList,
 		}
 	}
 
-	podMetrics := map[string]v1beta1.PodMetrics{}
+	podMetrics := map[types.NamespacedName]v1beta1.PodMetrics{}
 	if pmList != nil {
 		for _, pm := range pmList.Items {
-			podMetrics[fmt.Sprintf("%s-%s", pm.GetNamespace(), pm.GetName())] = pm
+			key := types.NamespacedName{Namespace: pm.Namespace, Name: pm.Name}
+			podMetrics[key] = pm
 		}
 	}
 
 	for _, pod := range podList.Items {
 		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-			cm.addPodMetric(&pod, podMetrics[fmt.Sprintf("%s-%s", pod.GetNamespace(), pod.GetName())])
+			key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+			cm.addPodMetric(&pod, podMetrics[key])
 		}
 	}
 
@@ -180,7 +183,7 @@ func (rm *resourceMetric) addMetric(m *resourceMetric) {
 
 func (cm *clusterMetric) addPodMetric(pod *corev1.Pod, podMetrics v1beta1.PodMetrics) {
 	req, limit := resourcehelper.PodRequestsAndLimits(pod)
-	key := fmt.Sprintf("%s-%s", pod.Namespace, pod.Name)
+	key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
 	nm := cm.nodeMetrics[pod.Spec.NodeName]
 
 	pm := &podMetric{
